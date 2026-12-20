@@ -1,0 +1,76 @@
+---
+title: "Final Project Proposal"
+subtitle: "Üniversite Bölümleri: Yapay Zeka Maruziyeti ve Başlangıç Maaşları"
+author: "Berkay AKAN"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+jupyter: python3
+execute:
+  warning: false
+  message: false
+---
+
+```{python}
+#| echo: false
+import sys
+sys.path.insert(0, "src")
+import ds
+
+majors = ds.load_data("data/ai_salary_majors.csv")
+occ = ds.load_data("data/major_occupations.csv")
+n_major_rows, n_major_cols = majors.shape
+n_occ_rows, n_occ_cols = occ.shape
+n_fields = majors["broad_field_short"].nunique()
+n_missing_4yr = int(majors["median_salary_4yr"].isna().sum())
+```
+
+## 1. Veri seti
+
+Çalışmada TidyTuesday'in 20 Ekim 2026 haftasındaki (hafta 42) "College Majors: AI Exposure and Starting Salaries" veri seti kullanılmıştır. Veri seti Tony Galvan (Golden Dome Data Science) tarafından hazırlanmıştır.
+
+- **Bağlantı:** <https://github.com/rfordatascience/tidytuesday/tree/main/data/2026/2026-10-20>
+- **Kaynaklar:** Veri üç açık kaynağın birleşiminden oluşur. Maaşlar ABD Eğitim Bakanlığı'nın College Scorecard verisinden (lisans mezunlarının 1. ve 4. yıldaki medyan kazancı), yapay zeka maruziyeti Felten, Raj ve Seamans'ın (2021) AIOE indeksinden, bölüm–meslek eşleştirmesi ise NCES/BLS'in CIP–SOC tablosundan alınmıştır.
+
+| Tablo | Boyut | İçerik |
+|---|---|---|
+| `ai_salary_majors.csv` | `{python} n_major_rows` satır × `{python} n_major_cols` sütun | Her bölüm için maaş ve yapay zeka maruziyeti (`{python} n_fields` geniş alan) |
+| `major_occupations.csv` | `{python} n_occ_rows` satır × `{python} n_occ_cols` sütun | Bölümlerin yöneldiği meslekler ve mesleklerin maruziyeti |
+
+İki tablo `cip4` koduyla birleştirilebilir. `median_salary_4yr` sütununda `{python} n_missing_4yr` eksik değer bulunmaktadır.
+
+## 2. Veri setinin seçilme gerekçesi
+
+Bu veri setini üç nedenle seçtim. Birincisi, konu güncel ve tartışmalıdır: "yapay zekadan güvende olan bölüm" ifadesi sıkça kullanılır, ancak bunun maaşla gerçekten ilişkili olup olmadığı veriyle sınanabilir. İkincisi, veri üç yöntemin üçüne de uygundur: sürekli hedef değişken (`median_starting_salary`) regresyona, bu değişkenin medyan üstü ve altı hali sınıflandırmaya, maaş ile maruziyet birlikte ise kümelemeye elverişlidir. Üçüncüsü, veri gerçekçi güçlükler içerir: maruziyet skorları birbirine çok benzer, bazı bölümlerin maaşı çok az sayıda mezuna dayanır ve gözlem sayısı yalnızca 285'tir.
+
+## 3. Araştırma soruları ve planlanan yöntemler
+
+### Soru 1 (regresyon)
+
+**Yapay zeka maruziyet skorları, bir bölümün başlangıç maaşını ne ölçüde tahmin edebilir?**
+
+- **Hedef değişken:** `median_starting_salary` (dolar, sürekli)
+- **Özellikler:** `ai_exposure`, `ai_exposure_language`, `ai_exposure_image` ve `n_occupations`. Hangi özelliğin katkı sağladığını görmek için tek tek ve ikili kümelerle de denenecektir.
+- **Türetilecek değişken:** `exposure_gap` (dil maruziyeti eksi görsel maruziyet)
+- **Model ve değerlendirme:** Doğrusal regresyon. Test kümesi küçük kalacağından %80/%20 ayırmaya ek olarak tekrarlı 5 katlı çapraz doğrulama uygulanacaktır. Metrikler R² ve RMSE'dir; karşılaştırma için "her zaman ortalamayı tahmin eden" bir baseline kullanılacaktır.
+- **Beklenti:** TidyTuesday açıklamasına göre maaş ile maruziyet arasındaki korelasyon yaklaşık 0,01'dir. Bu nedenle zayıf bir sonuç beklenmekte ve bu sonuç da bir bulgu olarak ele alınacaktır.
+
+### Soru 2 (kümeleme ve sınıflandırma)
+
+**Bölümler maaş ve yapay zeka maruziyetine göre doğal gruplara ayrılmakta mıdır ve maaşın yüksek ya da düşük olması bu özelliklerden tahmin edilebilir mi?**
+
+- **Kümeleme:** `ai_exposure_percentile` ve `median_starting_salary` (standartlaştırılmış) üzerinde KMeans uygulanacaktır. Yüksek ve düşük maaş ile yüksek ve düşük maruziyetin birleşiminden yaklaşık dört grup beklenmektedir. K değeri Silhouette, Calinski–Harabasz ve BIC ile seçilecek, kararlılık bootstrap ile sınanacaktır.
+- **Sınıflandırma:** `salary_category` (1 = maaş medyanın üstünde, 0 = altında; iki sınıf dengelidir). Random Forest ile basit bir lojistik regresyon karşılaştırılacaktır. Metrikler doğruluk, F1 ve ROC-AUC'dir (precision ve recall ile birlikte); ayrıca her zaman çoğunluk sınıfını tahmin eden bir baseline kullanılacaktır.
+- **Dış veri:** Aynı haftanın `major_occupations.csv` tablosu `cip4` üzerinden bağlanabilir. Meslek düzeyinde ayrıntıya inilmesi gerekirse kullanılacaktır.
+
+
+
+## 4. Olası önyargılar, zararlar ve etik riskler
+
+- **Maruziyet, işin ortadan kalkması anlamına gelmez.** AIOE, yapay zekanın bir mesleğin yetenekleriyle ne kadar örtüştüğünü ölçer; işsizlik riskini ölçmez ve yapay zeka işi destekleyen bir araç da olabilir. Bu nedenle bölümler "güvenli" ya da "tehlikeli" olarak etiketlenmeyecektir.
+- **Temsil sorunu.** Maaşlar cinsiyet, ırk, kurum türü ve bölge farklarını içerir (örneğin kadınların çoğunlukta olduğu hemşirelik). Bu değişkenler veri setinde bulunmadığından model söz konusu eşitsizlikleri görünmez kılabilir.
+- **Zaman sınırı.** AIOE skorları, üretken yapay zekadan önceki 2021 yeteneklerine göre hesaplanmıştır. Maaş verisi de yalnızca mezuniyetten bir yıl sonrasını yansıtır.
+- **Kapsam.** Veri yalnızca ABD üniversitelerini kapsar. Bölüm düzeyindeki medyanlar tek tek öğrenciler için geçerli olmayabilir.
+- **Yanlış kullanım.** Modeller, öğrencilere bölüm önermek veya programlara kaynak ayırmak için kullanılmamalıdır.

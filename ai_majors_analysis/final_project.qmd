@@ -1,0 +1,407 @@
+---
+title: "Üniversite Bölümleri, Yapay Zeka Maruziyeti ve Başlangıç Maaşları"
+subtitle: "Keşifsel analiz ve makine öğrenmesi"
+author: "Berkay AKAN"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+jupyter: python3
+execute:
+  warning: false
+  message: false
+---
+
+## 1. Kurulum ve veri yükleme
+
+Bu defterde model eğitimi yapılmaz. Tüm model çalışmaları `src/ds.py` içindedir; defter yalnızca bu fonksiyonları çağırır ve sonuçları yorumlar.
+
+```{python}
+import sys
+sys.path.insert(0, "src")
+
+import ds
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+
+sns.set_theme(style="whitegrid", palette="Set2")
+plt.rcParams["figure.dpi"] = 110
+
+raw = ds.load_data("data/ai_salary_majors.csv")
+occupations = ds.load_data("data/major_occupations.csv")
+summary = ds.initial_summary(raw)
+
+df = ds.feature_engineering(ds.clean_data(raw))
+print(f"Ana tablo: {raw.shape[0]} bölüm x {raw.shape[1]} değişken; "
+      f"meslek tablosu: {occupations.shape[0]} satır")
+print(f"Temizleme sonrası: {df.shape[0]} bölüm x {df.shape[1]} değişken")
+```
+
+## 2. Veri anlama
+
+### 2.1 Eksik değer ve veri kalitesi (HAM veri üzerinde)
+
+Eksik değerler temizleme işleminden **önce** incelenir; temizlemeden sonra bakmak sorunların görünmesini engeller.
+
+```{python}
+missing = pd.Series(summary["missing_values"])
+print("Eksik değer içeren sütunlar:")
+print(missing[missing > 0].to_string())
+print(f"\nTekrarlı satır sayısı: {summary['n_duplicates']}")
+print(f"cip4 tekrarı: {raw['cip4'].duplicated().sum()}")
+
+small = (raw["n_graduates"] < 100).sum()
+single = (raw["n_institutions"] == 1).sum()
+print(f"\n100'den az mezuna dayanan bölüm: {small}; tek kurumdan gelen bölüm: {single}")
+raw[["median_starting_salary", "n_institutions", "n_graduates"]].describe().round(0)
+```
+
+> **Not:** Veri genel olarak temizdir. Eksik değer yalnızca `median_salary_4yr` sütunundadır (8 bölüm) ve bu sütun modelde kullanılmamıştır.
+> Asıl kalite sorunu gürültüdür: bazı bölümlerin medyan maaşı çok az sayıda mezuna ya da tek bir kuruma dayanmaktadır
+> (örneğin en yüksek maaşlı "Health Professions Education, Ethics, and Humanities" bölümü tek kurumdan ve 67 mezundan oluşur).
+
+### 2.2 Dağılımlar
+
+```{python}
+fig, axes = plt.subplots(1, 3, figsize=(15, 4.2))
+sal = df["median_starting_salary"]
+axes[0].hist(sal, bins=30, color="#4C9BE8", edgecolor="white")
+axes[0].axvline(sal.median(), color="#E84C4C", ls="--", label=f"Medyan ${sal.median():,.0f}")
+axes[0].set(xlabel="Başlangıç maaşı (USD)", ylabel="Bölüm sayısı", title="Maaş dağılımı (sağa çarpık)")
+axes[0].legend()
+
+axes[1].hist(df["ai_exposure"], bins=25, color="#F4A261", edgecolor="white")
+axes[1].set(xlabel="AIOE skoru (z)", title="Genel yapay zeka maruziyeti")
+
+axes[2].scatter(df["ai_exposure_language"], df["ai_exposure_image"], s=30, alpha=0.5, color="#2A9D8F")
+axes[2].set(xlabel="Dil maruziyeti (z)", ylabel="Görsel maruziyet (z)", title="Dil vs. görsel maruziyet")
+plt.tight_layout()
+plt.show()
+print(f"Maaş: ortalama ${sal.mean():,.0f}, medyan ${sal.median():,.0f}, "
+      f"çeyrekler ${sal.quantile(.25):,.0f}–${sal.quantile(.75):,.0f}, "
+      f"100K üstü bölüm sayısı: {(sal > 100000).sum()}")
+```
+
+> **Not:** Ortalama maaş (yaklaşık 46,4 bin dolar) medyanın (yaklaşık 41,2 bin dolar) üzerindedir; dağılım sağa çarpıktır. Yapay zeka yüzdeliği bir sıralama
+> olduğundan zaten yaklaşık düzgün dağılır, bu nedenle bunu bir bulgu olarak değerlendirmedim.
+
+### 2.3 Korelasyonlar ve çoklu doğrusallık
+
+```{python}
+cols = ["ai_exposure", "ai_exposure_percentile", "ai_exposure_language",
+        "ai_exposure_image", "exposure_gap", "n_occupations", "n_institutions", "n_graduates"]
+corr_tbl = ds.correlation_table(df, cols, "median_starting_salary")
+display(corr_tbl.set_index("feature"))
+
+feat_corr = df[["ai_exposure", "ai_exposure_language", "ai_exposure_image"]].corr()
+vif = ds.variance_inflation(df, ds.FEATURE_COLS)
+print("VIF:", vif)
+print(feat_corr.round(2).to_string())
+```
+
+```{python}
+fig, axes = plt.subplots(1, 2, figsize=(14, 5.5))
+ax = axes[0]
+sns.scatterplot(data=df, x="ai_exposure_percentile", y="median_starting_salary",
+                hue="broad_field_short", legend=False, s=45, alpha=0.7, ax=ax)
+r_pct = df["ai_exposure_percentile"].corr(df["median_starting_salary"])
+ax.set(xlabel="Yapay zeka maruziyet yüzdeliği (0 = en az)", ylabel="Başlangıç maaşı (USD)",
+       title=f"Yapay zeka maruziyeti ve maaş (Pearson r = {r_pct:.3f})")
+ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v/1000:.0f}K"))
+
+sns.heatmap(df[["median_starting_salary"] + cols[:6]].corr(), annot=True, fmt=".2f",
+            cmap="coolwarm", center=0, ax=axes[1], annot_kws={"size": 8})
+axes[1].set_title("Korelasyon matrisi")
+plt.tight_layout()
+plt.show()
+```
+
+> **Not:** Ham `ai_exposure` ile maaş arasında neredeyse hiç ilişki yoktur (Pearson 0,005; yüzdelikte −0,028; Spearman −0,017)
+> Alt skorlar ise zıt yönde çalışır: görsel maruziyet maaşla pozitif (r yaklaşık +0,33), dil maruziyeti negatif (r yaklaşık −0,16) ilişkilidir.
+> Bu nedenle dil − görsel farkı (`exposure_gap`), r yaklaşık −0,47 ile maaşla en güçlü ilişkiyi taşıyan tek özelliktir.
+> Üç maruziyet skoru birbirine çok benzer (VIF 14 ile 135 arasında); katsayılar tek tek yorumlanmamış, yalnızca birlikte sağladıkları tahmin gücü değerlendirilmiştir.
+
+### 2.4 Alan bazında özet
+
+```{python}
+field = (df.groupby("broad_field_short")
+           .agg(n=("cip4", "count"), maas=("median_starting_salary", "mean"),
+                yz=("ai_exposure_percentile", "mean"))
+           .query("n >= 5").sort_values("maas"))
+fig, axes = plt.subplots(1, 2, figsize=(14, 6), sharey=True)
+axes[0].barh(field.index, field["maas"], color="#4C9BE8")
+axes[0].set(xlabel="Ortalama başlangıç maaşı (USD)", title="Alan bazında maaş (n ≥ 5 bölüm)")
+axes[1].barh(field.index, field["yz"], color="#F4A261")
+axes[1].axvline(50, color="red", ls="--", lw=1)
+axes[1].set(xlabel="Ortalama yapay zeka yüzdeliği", title="Alan bazında yapay zeka maruziyeti")
+plt.tight_layout()
+plt.show()
+```
+
+> **Not:** Mühendislik en yüksek maaşlı alandır, ancak yapay zeka yüzdeliği ortanın biraz üzerindedir (yaklaşık 55). Maruziyeti düşük ve maaşı yüksek bölümler
+> mühendislik teknolojileri, inşaat ve ulaşım gibi uygulamalı alanlarda yoğunlaşır. Sağlık meslekleri düşük maruziyetlidir (yaklaşık 24) ancak maaşları genel ortalamaya yakındır
+> (yaklaşık 46 bin dolar); dolayısıyla "sağlık alanı yüksek maaş demektir" sonucuna varılamaz. Bazı alanlarda yalnızca 1 ile 4 bölüm bulunduğundan alan ortalamaları kırılgandır.
+
+### 2.5 İkinci tablo: meslek düzeyinde AIOE
+
+AIOE indeksi aslında meslek düzeyinde hesaplanır. `major_occupations` tablosu her bölümün yöneldiği meslekleri ve bu mesleklerin AIOE skorlarını verir; ana tablodaki bölüm skoru bunların ortalamasıdır. Önce bu ilişkiyi doğruluyorum, ardından meslek düzeyinden yeni özellikler üretiyorum.
+
+```{python}
+cons = ds.occupation_consistency(df, occupations)
+print(f"Eşleşen bölüm: {cons['n_matched']}, eşleşmeyen: {cons['n_unmatched']}")
+print(f"Bölüm skoru ile meslek ortalaması arasındaki en büyük fark: {cons['max_abs_diff']:.4f} "
+      f"(korelasyon {cons['correlation']:.4f})")
+
+groups = ds.occupation_group_summary(occupations)
+ext = ds.extreme_occupations(occupations)
+display(groups.set_index("group_name")[["n_rows", "mean_exposure", "mean_language", "mean_image"]].round(2))
+display(ext["lowest"].round(2))
+display(ext["highest"].round(2))
+```
+
+```{python}
+fig, axes = plt.subplots(1, 2, figsize=(14, 4.8))
+axes[0].barh(groups["group_name"], groups["mean_exposure"], color="#F4A261")
+axes[0].set(xlabel="Ortalama AIOE (z)", title="Meslek grubuna göre maruziyet")
+axes[1].hist(occupations["ai_exposure"], bins=40, color="#4C9BE8", edgecolor="white")
+axes[1].set(xlabel="Meslek düzeyi AIOE (z)", ylabel="Bölüm-meslek eşleşmesi", title="Meslek düzeyinde dağılım")
+plt.tight_layout()
+plt.show()
+```
+
+> **Not:** Bölüm düzeyindeki `ai_exposure`, meslek ortalamalarıyla birebir örtüşür (en büyük fark 0,001'in altında); yani ana tablodaki skor, ikinci tablodan yeniden üretilebilir.
+> Meslek grupları arasında belirgin fark vardır: kurulum, bakım ve onarım meslekleri en düşük maruziyetli, iş ve finans ile eğitim meslekleri en yüksek maruziyetli gruplar arasındadır.
+> Dikkat: meslek düzeyi skorlar bölüm içinde de farklılaşır; bir bölüm hem yüksek hem düşük maruziyetli mesleklere yönelebilir. Bu yayılım bir sonraki bölümde özellik olarak denenmiştir.
+
+## 3. Regresyon: maaş tahmini
+
+```{python}
+reg = ds.run_regression(df)
+print(f"Hold-out (n_test={reg['n_test']}): R2={reg['r2']:.3f}  RMSE=${reg['rmse']:,.0f}  MAE=${reg['mae']:,.0f}")
+print(f"Tekrarlı 5-kat CV: R2={reg['cv_r2_mean']:.3f} ± {reg['cv_r2_std']:.3f}  "
+      f"RMSE=${reg['cv_rmse_mean']:,.0f}")
+print(f"Baseline (hep ortalama): CV R2={reg['baseline_cv_r2_mean']:.3f}  RMSE=${reg['baseline_rmse']:,.0f}")
+print("\nStandartlaştırılmış katsayılar (USD / 1 std. sapma):")
+for k, v in reg["coefficients"].items():
+    print(f"  {k:<22}{v:>10,.0f}")
+```
+
+### 3.1 Hangi özellikler işe yarıyor?
+
+```{python}
+sets = {
+    "Yalnızca ai_exposure": ["ai_exposure"],
+    "Yalnızca dil maruziyeti": ["ai_exposure_language"],
+    "Yalnızca görsel maruziyet": ["ai_exposure_image"],
+    "Dil + görsel": ["ai_exposure_language", "ai_exposure_image"],
+    "4 özelliğin hepsi (ana model)": ds.FEATURE_COLS,
+}
+rows = []
+for name, feats in sets.items():
+    res = ds.run_regression(df, features=feats)
+    rows.append({"Özellik kümesi": name, "CV R2": res["cv_r2_mean"], "± std": res["cv_r2_std"],
+                 "CV RMSE ($)": res["cv_rmse_mean"]})
+
+dummies = ds.field_dummies(df)
+dfa = pd.concat([df, dummies], axis=1)
+field_cols = list(dummies.columns)
+res_field = ds.run_regression(dfa, features=field_cols)
+rows.append({"Özellik kümesi": "Karşılaştırma: yalnızca geniş alan (one-hot)",
+             "CV R2": res_field["cv_r2_mean"], "± std": res_field["cv_r2_std"],
+             "CV RMSE ($)": res_field["cv_rmse_mean"]})
+
+reliable = df[df["small_sample"] == 0]
+res_rel = ds.run_regression(reliable)
+rows.append({"Özellik kümesi": f"Ana model, yalnızca ≥100 mezunlu bölümler (n={len(reliable)})",
+             "CV R2": res_rel["cv_r2_mean"], "± std": res_rel["cv_r2_std"],
+             "CV RMSE ($)": res_rel["cv_rmse_mean"]})
+pd.DataFrame(rows).round(3).set_index("Özellik kümesi")
+```
+
+### Ek özellikler: meslek yayılımı, kurum ve mezun sayısı
+
+Meslek tablosundan bölüm başına AIOE yayılımı (standart sapma ve aralık) ile en düşük ve en yüksek meslek skoru üretildi. Ayrıca veride bulunan kurum sayısı (`n_institutions`) ve mezun sayısı (`n_graduates`) denendi. Kurum türü ve cinsiyet bilgisi iki tabloda da yer almadığı için bu değişkenler kullanılamadı.
+
+```{python}
+dfo = ds.merge_occupation_features(df, occupations)
+extra_sets = {
+    "Ana model (4 özellik)": ds.FEATURE_COLS,
+    "+ meslek yayılımı (std, aralık)": ds.FEATURE_COLS + ["occ_std", "occ_range"],
+    "+ en düşük / en yüksek meslek skoru": ds.FEATURE_COLS + ["occ_min", "occ_max"],
+    "+ kurum sayısı ve mezun sayısı": ds.FEATURE_COLS + ["n_institutions", "n_graduates"],
+}
+rows = []
+for name, feats in extra_sets.items():
+    res = ds.run_regression(dfo, features=feats)
+    rows.append({"Özellik kümesi": name, "CV R2": res["cv_r2_mean"], "± std": res["cv_r2_std"],
+                 "CV RMSE ($)": res["cv_rmse_mean"]})
+pd.DataFrame(rows).round(3).set_index("Özellik kümesi")
+```
+
+> **Not:** Meslek yayılımı, en düşük/en yüksek meslek skoru ya da kurum ve mezun sayısı eklendiğinde çapraz doğrulama R² değeri anlamlı biçimde artmaz (yaklaşık 0,27 ile 0,29; ana model 0,28 ve standart sapma 0,11).
+> Yani bölüm içindeki meslek çeşitliliği ya da program büyüklüğü maaş hakkında ek bilgi taşımıyor; yukarıdaki alan bulgusu ise geçerliliğini koruyor.
+
+```{python}
+split_r2 = ds.split_r2_distribution(df)
+print(f"200 farklı %80/%20 bölmede test R2: ortalama {np.mean(split_r2):.2f}, "
+      f"%5–%95 aralığı {np.percentile(split_r2, 5):.2f} – {np.percentile(split_r2, 95):.2f}")
+```
+
+### 3.2 Gerçek–tahmin ve hata analizi
+
+```{python}
+y_true = np.array(reg["y_test"]); y_pred = np.array(reg["y_pred"]); resid = y_true - y_pred
+fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
+lo, hi = min(y_true.min(), y_pred.min()), max(y_true.max(), y_pred.max())
+axes[0].scatter(y_true, y_pred, s=40, alpha=0.7, color="#4C9BE8")
+axes[0].plot([lo, hi], [lo, hi], "r--", label="Mükemmel tahmin")
+axes[0].set(xlabel="Gerçek maaş", ylabel="Tahmin", title=f"Gerçek vs. tahmin (hold-out R2={reg['r2']:.2f})")
+axes[0].legend()
+axes[1].scatter(y_true, resid, s=40, alpha=0.7, color="#F4A261")
+axes[1].axhline(0, color="red", ls="--")
+axes[1].set(xlabel="Gerçek maaş", ylabel="Kalıntı (gerçek − tahmin)", title="Kalıntılar maaşa göre")
+axes[2].hist(split_r2, bins=20, color="#2A9D8F", edgecolor="white")
+axes[2].axvline(reg["r2"], color="red", ls="--", label="Kullanılan bölme (seed 42)")
+axes[2].set(xlabel="Test R2", ylabel="Bölme sayısı", title="Tek bölme ne kadar şansa bağlı?")
+axes[2].legend()
+for ax in axes[:2]:
+    ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v/1000:.0f}K"))
+axes[0].yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v/1000:.0f}K"))
+plt.tight_layout()
+plt.show()
+
+top_q = y_true >= np.quantile(y_true, 0.75); low_q = y_true <= np.quantile(y_true, 0.25)
+print(f"Tahmin aralığı: ${y_pred.min():,.0f}–${y_pred.max():,.0f}  | gerçek aralık: ${y_true.min():,.0f}–${y_true.max():,.0f}")
+print(f"Ortalama kalıntı — en yüksek maaş çeyreği: {resid[top_q].mean():+,.0f}; en düşük çeyrek: {resid[low_q].mean():+,.0f}")
+
+worst = (pd.DataFrame({"field_of_study": df.loc[reg["test_index"], "field_of_study"].values,
+                       "gercek": y_true, "tahmin": y_pred.round(0), "hata": resid.round(0)})
+         .assign(abs_hata=lambda d: d["hata"].abs()).nlargest(5, "abs_hata").drop(columns="abs_hata"))
+worst
+```
+
+> **Not:** Hold-out değerlendirmesinde (grafik başlığındaki değer) varyansın yaklaşık %27'si, tekrarlı çapraz doğrulamada (tablodaki değer) yaklaşık %28'i (± 0,11) açıklanmıştır; baseline sıfıra yakındır.
+> Tek bir bölmenin R² değeri şansa bağlıdır ve 200 farklı bölmede yaklaşık 0,10 ile 0,45 arasında değişir. Sinyal yalnızca özellikler birlikte kullanıldığında ortaya çıkar:
+> `ai_exposure` tek başına kullanıldığında CV R² sıfırın altındadır. Model tahminleri ortalamaya çeker; en yüksek maaş çeyreğini yaklaşık 17 bin dolar düşük, en düşük çeyreği yaklaşık 13 bin dolar yüksek tahmin eder.
+> Yalnızca geniş alan bilgisiyle kurulan model (R² yaklaşık 0,49) yapay zeka özelliklerinden daha iyi sonuç verir; bu da skorların büyük ölçüde alan farkını yansıttığını düşündürür.
+> Sonuçlar nedensel değil, ilişkisel olarak yorumlanmıştır.
+
+## 4. Sınıflandırma: yüksek / düşük maaş
+
+```{python}
+clf = ds.run_classification(df)
+lr = ds.run_classification(df, model_name="logistic")
+comp = pd.DataFrame({
+    "Random Forest (hold-out)": [clf["accuracy"], clf["f1"], clf["precision"], clf["recall"], clf["roc_auc"]],
+    "Random Forest (CV)": [clf["cv_accuracy_mean"], clf["cv_f1_mean"], np.nan, np.nan, clf["cv_roc_auc_mean"]],
+    "Lojistik reg. (hold-out)": [lr["accuracy"], lr["f1"], lr["precision"], lr["recall"], lr["roc_auc"]],
+    "Lojistik reg. (CV)": [lr["cv_accuracy_mean"], lr["cv_f1_mean"], np.nan, np.nan, lr["cv_roc_auc_mean"]],
+}, index=["Accuracy", "F1", "Precision", "Recall", "ROC-AUC"]).round(3)
+display(comp.fillna("—"))
+print(f"Baseline (hep çoğunluk sınıfı) accuracy: {clf['baseline_accuracy']:.3f}; "
+      f"test kümesi n={clf['n_test']}, CV accuracy std = {clf['cv_accuracy_std']:.3f}")
+```
+
+```{python}
+from sklearn.metrics import roc_curve  # yalnızca eğri çizimi için; model eğitilmiyor
+
+fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
+cm = np.array(clf["confusion_matrix"])
+sns.heatmap(cm, annot=True, fmt="d", cmap="Blues", ax=axes[0],
+            xticklabels=["Düşük", "Yüksek"], yticklabels=["Düşük", "Yüksek"])
+axes[0].set(xlabel="Tahmin", ylabel="Gerçek", title="Karmaşıklık matrisi (RF, hold-out)")
+
+fpr, tpr, _ = roc_curve(clf["y_test"], clf["y_proba"])
+axes[1].plot(fpr, tpr, color="#2A9D8F", label=f"RF AUC (hold-out) = {clf['roc_auc']:.2f}")
+axes[1].plot([0, 1], [0, 1], "k--", label="Şans")
+axes[1].set(xlabel="Yanlış pozitif oranı", ylabel="Doğru pozitif oranı", title="ROC eğrisi (hold-out)")
+axes[1].legend()
+
+imp = pd.Series(clf["feature_importances"]).sort_values()
+axes[2].barh(imp.index, imp.values, color="#2A9D8F")
+axes[2].set(xlabel="Önem", title="Özellik önemleri (RF)")
+plt.tight_layout()
+plt.show()
+```
+
+> **Not:** Model, çoğunluk sınıfı baseline'ının (yaklaşık 0,49) üzerindedir: CV doğruluğu yaklaşık 0,68'dir. ROC-AUC için iki değer vardır: yukarıdaki eğri tek bir test bölmesine aittir (hold-out AUC 0,74),
+> tablodaki CV değeri ise 0,77'dir. Test kümesi 57 bölümden oluştuğundan doğruluğun %95 güven aralığı yaklaşık ±0,12'dir; bu nedenle tek bir rakama aşırı güvenilmemelidir.
+> Random Forest, basit lojistik regresyondan daha iyi sonuç vermemiştir (CV AUC yaklaşık 0,76 ile 0,77), dolayısıyla doğrusal olmayan bir ilişki bulunduğu söylenemez.
+> En önemli özellikler görsel ve dil maruziyeti, en az önemli özellik `n_occupations`'dır. Precision (0,75) recall'dan (0,62) yüksektir: model "yüksek maaş" dediğinde çoğunlukla haklıdır,
+> ancak yüksek maaşlı bölümlerin yaklaşık beşte ikisini tespit edemez.
+
+## 5. Kümeleme: bölüm profilleri
+
+### 5.1 K seçimi
+
+```{python}
+ktab = pd.DataFrame(ds.evaluate_k(df, range(2, 9))).set_index("k").round(3)
+display(ktab)
+fig, axes = plt.subplots(1, 3, figsize=(15, 3.8))
+for ax, col, title in zip(axes, ["silhouette", "calinski_harabasz", "bic"],
+                          ["Silhouette (yüksek iyi)", "Calinski–Harabasz (yüksek iyi)", "BIC, GMM (düşük iyi)"]):
+    ax.plot(ktab.index, ktab[col], marker="o")
+    ax.axvline(4, color="red", ls="--", alpha=0.5)
+    ax.set(xlabel="k", title=title)
+plt.tight_layout()
+plt.show()
+```
+
+> **Not:** Calinski–Harabasz k = 4'te en yüksek değerini alır, Silhouette k = 3 ve k = 4'te aynıdır (0,46), BIC ise k = 3'ü çok küçük bir farkla (yaklaşık 3 puan) tercih eder.
+> K = 3 ile k = 4 neredeyse eşdeğerdir; k = 4, hem metriklerle hem de "maaş × maruziyet" yorumuyla uyumlu olduğu için seçilmiştir.
+
+### 5.2 Kümeler
+
+```{python}
+cl = ds.run_clustering(df, n_clusters=4)
+stab = ds.cluster_stability(df, n_clusters=4)
+df["cluster"] = cl["labels"]
+prof = ds.describe_clusters(df, cl["labels"])
+display(prof)
+print(f"Silhouette={cl['silhouette']:.3f}  Calinski–Harabasz={cl['calinski_harabasz']:.1f}  "
+      f"BIC(GMM)={cl['bic']:.1f}  Inertia={cl['inertia']:.1f}")
+print(f"Kararlılık (ARI): tohumlar arası {stab['seed_ari_mean']:.3f}; bootstrap ort. {stab['bootstrap_ari_mean']:.3f} "
+      f"(en düşük {stab['bootstrap_ari_min']:.3f})")
+```
+
+```{python}
+palette = ["#4C9BE8", "#E84C4C", "#2A9D8F", "#F4A261"]
+fig, ax = plt.subplots(figsize=(10, 6.5))
+for cid, row in prof.iterrows():
+    sub = df[df["cluster"] == cid]
+    ax.scatter(sub["ai_exposure_percentile"], sub["median_starting_salary"], s=45, alpha=0.75,
+               color=palette[cid], label=f"Küme {cid}: {row['name']} (n={row['n_majors']})")
+    c = cl["cluster_centers"][cid]
+    ax.scatter(c["ai_exposure_percentile"], c["median_starting_salary"], marker="*", s=300,
+               color=palette[cid], edgecolor="black")
+ax.set(xlabel="Yapay zeka maruziyet yüzdeliği", ylabel="Başlangıç maaşı (USD)", title="KMeans kümeleri (k = 4, yıldız = küme merkezi)")
+ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"${v/1000:.0f}K"))
+ax.legend(fontsize=8)
+plt.tight_layout()
+plt.show()
+
+for cid in prof.index:
+    sub = df[df["cluster"] == cid].sort_values("median_starting_salary", ascending=False)
+    names = "; ".join(sub["field_of_study"].str.slice(0, 38).head(4))
+    print(f"Küme {cid} ({prof.loc[cid, 'name']}): {names}")
+```
+
+> **Not:** Silhouette değeri yaklaşık 0,46'dır; kümeler makul ancak keskin değildir. Veri, belirgin ayrımlar yerine sürekli bir buluta benzer.
+> Bootstrap kararlılığı yüksektir (ARI yaklaşık 0,93), ancak en kötü örneklemde yaklaşık 0,66'ya düşer. Küme adları merkezlere göre verilmiştir:
+> Küme 1'in merkezi yaklaşık 38,9 bin dolar olduğu için "düşük maaş" olarak adlandırılmıştır, ancak içinde Matematik ve İstatistik gibi 49 ile 61 bin dolar kazanan bölümler de bulunur.
+> Bilgisayar Bilimi ve mühendislik, yüksek maruziyete rağmen en yüksek maaşlı kümede (Küme 3) yer alır.
+
+## 6. Sonuç
+
+```{python}
+print(f"Regresyon  : CV R2 = {reg['cv_r2_mean']:.2f} ± {reg['cv_r2_std']:.2f} (baseline ≈ {reg['baseline_cv_r2_mean']:.2f}), hold-out RMSE = ${reg['rmse']:,.0f}")
+print(f"Sınıflandırma: CV ROC-AUC = {clf['cv_roc_auc_mean']:.2f}, CV accuracy = {clf['cv_accuracy_mean']:.2f} (baseline {clf['baseline_accuracy']:.2f})")
+print(f"Kümeleme   : silhouette = {cl['silhouette']:.2f}, CH = {cl['calinski_harabasz']:.0f}, kararlılık ARI ≈ {stab['bootstrap_ari_mean']:.2f}")
+```
+
+**Ana bulgu:** Genel yapay zeka maruziyeti maaşla ilişkili değildir; ancak alt skorlar (görsel − dil farkı) ve bunların yansıttığı alan farkları maaş hakkında orta düzeyde bilgi taşır.
+Sonuçlar 285 gözleme, tek bir ülkeye ve 2021 tarihli AIOE skoruna dayanır; nedensel yorum içermez.

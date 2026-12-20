@@ -1,0 +1,6 @@
+_site/
+.quarto/
+**/*.quarto_ipynb
+venv/
+
+/.quarto/

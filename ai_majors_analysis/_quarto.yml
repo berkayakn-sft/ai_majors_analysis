@@ -1,0 +1,22 @@
+project:
+  type: website
+  output-dir: _site
+
+website:
+  title: "College Majors & AI Exposure"
+  navbar:
+    background: primary
+    left:
+      - href: proposal.qmd
+        text: "📋 Proposal"
+      - href: final_project.qmd
+        text: "📊 Analiz"
+      - href: index.qmd
+        text: "📝 Rapor"
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    code-fold: true
